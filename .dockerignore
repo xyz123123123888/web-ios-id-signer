@@ -41,17 +41,13 @@ backend/wrangler.jsonc
 wasm/openssl/vendor
 wasm/openssl/target
 wasm/openssl/precompiled
-wasm/libcurl-wasm/client/build
-wasm/libcurl-wasm/client/out
-wasm/libcurl-wasm/client/fragments
-wasm/libcurl-wasm/server
 wasm/zsign-wasm/native
 wasm/zsign-wasm/build
 wasm/zsign-wasm/test
 
-# Tests / scripts not needed at runtime
+# Tests not needed at runtime. `scripts/` must stay: build:wasm:dist runs
+# scripts/build-zsign-esm.mjs to emit the ESM shim for the zsign bundle.
 dependencies/webmuxd/src/__tests__
-scripts
 
 # Docker meta
 Dockerfile

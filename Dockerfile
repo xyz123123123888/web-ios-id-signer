@@ -10,7 +10,6 @@ COPY frontend/package.json frontend/
 COPY backend/package.json backend/
 COPY dependencies/webmuxd/package.json dependencies/webmuxd/
 COPY wasm/openssl/package.json wasm/openssl/
-COPY wasm/libcurl-wasm/package.json wasm/libcurl-wasm/
 COPY wasm/zsign-wasm/package.json wasm/zsign-wasm/
 COPY wasm/zsign-wasm/js/package.json wasm/zsign-wasm/js/
 
