@@ -17,9 +17,13 @@ export function Header({ currentPage, onNavigate }: HeaderProps) {
           }}
           className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-ink no-underline"
         >
-          <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-ink text-[10px] font-bold text-white">
-            S
-          </span>
+          <img
+            src={`${import.meta.env.BASE_URL}icons/icon-48.png`}
+            alt=""
+            width={24}
+            height={24}
+            className="h-6 w-6 rounded-md"
+          />
           Side Impactor
         </a>
         <nav className="seg" aria-label="Page">

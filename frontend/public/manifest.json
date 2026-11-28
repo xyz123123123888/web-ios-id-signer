@@ -5,7 +5,19 @@
   "description": "用你自己的 Apple ID 在浏览器内本地签名 IPA 并安装到 iPhone。无服务端：登录、证书签发、签名、装机全部在本机完成。",
   "minimum_chrome_version": "114",
   "action": {
-    "default_title": "打开 iOS ID Signer"
+    "default_title": "打开 iOS ID Signer",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
   },
   "background": {
     "service_worker": "sw.js",
