@@ -38,6 +38,12 @@ import {
   type StoredAccountSummary,
 } from './lib/account-session';
 import { parseProgressFromLog } from './lib/log-parser';
+import {
+  findExpiringSignings,
+  loadSigningHistory,
+  recordSigning,
+  type SigningRecord,
+} from './lib/signing-history';
 import { useLog } from './lib/use-log';
 
 const LOGIN_PAGE_HASH = '#/login';
@@ -79,6 +85,7 @@ export function App() {
   // Auth / session
   const [loginContext, setLoginContext] = useState<AppleDeveloperContext | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<StoredAccountSummary[]>(() => loadStoredAccountList());
+  const [signingHistory, setSigningHistory] = useState<SigningRecord[]>(() => loadSigningHistory());
   const accountContextMapRef = useRef<Map<string, AppleDeveloperContext>>(new Map());
   // Version counter so cachedAccountKeys useMemo re-runs when the map changes.
   // useRef mutations don't trigger re-renders; this state variable does.
@@ -453,6 +460,13 @@ export function App() {
       persistAccountSummary(result.context);
       persistAccountSession(result.context, nextAnisette);
       setSavedAccounts(loadStoredAccountList());
+      setSigningHistory(
+        recordSigning({
+          bundleId: result.outputBundleId,
+          teamId: result.context.team.identifier,
+          appleId: result.context.appleId,
+        }),
+      );
       setLoginContext(result.context);
       setPrepared({
         file: result.signedFile,
@@ -616,6 +630,8 @@ export function App() {
     pairedDeviceInfo.udid !== selectedTargetUdid ||
     !hasValidSignedPackage;
 
+  const expiringSignings = findExpiringSignings(signingHistory);
+
   return (
     <main className="min-h-screen bg-bg">
       <Header currentPage={currentPage} onNavigate={navigateToPage} />
@@ -658,6 +674,7 @@ export function App() {
             onInstall={handleInstall}
             installBusy={busy.install}
             installDisabled={installDisabled}
+            expiringSignings={expiringSignings}
           />
         )}
       </section>

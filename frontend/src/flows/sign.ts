@@ -14,6 +14,7 @@ export interface SignIpaRequest {
 export interface SignIpaResult {
   signedFile: File;
   context: AppleDeveloperContext;
+  outputBundleId: string;
 }
 
 export async function signIpaFlow(req: SignIpaRequest): Promise<SignIpaResult> {
@@ -39,5 +40,5 @@ export async function signIpaFlow(req: SignIpaRequest): Promise<SignIpaResult> {
   });
   req.log(`sign: done -> ${result.signedFile.name}`);
 
-  return { signedFile: result.signedFile, context: refreshed };
+  return { signedFile: result.signedFile, context: refreshed, outputBundleId: result.outputBundleId };
 }

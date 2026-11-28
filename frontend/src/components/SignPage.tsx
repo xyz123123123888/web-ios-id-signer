@@ -2,6 +2,7 @@ import { Button } from './ui/Button';
 import { DropZone } from './DropZone';
 import { DevicePicker } from './DevicePicker';
 import type { StoredAccountSummary } from '../lib/account-session';
+import { daysRemaining, type SigningRecord } from '../lib/signing-history';
 
 interface SignPageProps {
   file: File | null;
@@ -27,6 +28,9 @@ interface SignPageProps {
   onInstall: () => void;
   installBusy: boolean;
   installDisabled: boolean;
+
+  /** Previously signed apps whose 7-day signature is expiring or expired. */
+  expiringSignings?: SigningRecord[];
 }
 
 function accountKey(s: StoredAccountSummary): string {
@@ -52,6 +56,7 @@ export function SignPage({
   onInstall,
   installBusy,
   installDisabled,
+  expiringSignings = [],
 }: SignPageProps) {
   return (
     <section className="space-y-6 anim-in">
@@ -61,6 +66,25 @@ export function SignPage({
       </div>
 
       <DropZone file={file} onFileChange={onFileChange} />
+
+      {expiringSignings.length > 0 && (
+        <div className="rounded-lg border border-amber-300/60 bg-amber-50 px-4 py-3 text-[13px] text-amber-900">
+          <p className="font-medium">Signature expiring soon</p>
+          <ul className="mt-1 space-y-0.5">
+            {expiringSignings.map((record) => {
+              const left = daysRemaining(record);
+              return (
+                <li key={`${record.bundleId}::${record.teamId}`}>
+                  <span className="font-mono text-[12px]">{record.bundleId}</span>
+                  {' — '}
+                  {left > 0 ? `${left} day${left === 1 ? '' : 's'} left` : 'expired'}
+                  . Sign and install again to renew.
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       <div>
         <label htmlFor="account-select" className="mb-1.5 block text-[12.5px] font-medium text-muted">
