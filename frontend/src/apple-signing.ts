@@ -1,6 +1,7 @@
 import { strFromU8, unzipSync } from 'fflate';
 import type { AnisetteData, AppID, Certificate, Device, Team } from './apple-api/types';
 import type { AppleAPI } from './apple-api/portal';
+import { appleFetch } from './apple-transport';
 
 const SIGNING_IDENTITY_STORAGE_KEY = 'webmuxd:signing-identities';
 const PRIMARY_APP_INFO_PLIST_RE = /^Payload\/[^/]+\.app\/Info\.plist$/;
@@ -491,7 +492,7 @@ async function getAppleApi(log?: (msg: string) => void): Promise<{ api: AppleAPI
           // redirects we must follow manually to keep the cookies.
           redirect: 'manual',
         };
-        let response = await globalThis.fetch(url, requestInit);
+        let response = await appleFetch(url, requestInit);
         // Auto-retry on Apple GSA 503 (transient rate-limit / overload).
         // Use exponential backoff: 5s, 10s, 20s, 40s — up to ~75s total.
         if (url.includes('gsa.apple.com') && response.status === 503) {
@@ -502,7 +503,7 @@ async function getAppleApi(log?: (msg: string) => void): Promise<{ api: AppleAPI
             console.warn(`[fetch] ${msg}`);
             uiLog(msg);
             await new Promise((r) => setTimeout(r, delays[attempt]));
-            response = await globalThis.fetch(url, requestInit);
+            response = await appleFetch(url, requestInit);
             if (response.status !== 503) break;
           }
           if (response.status === 503) {

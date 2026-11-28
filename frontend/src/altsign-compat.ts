@@ -12,6 +12,7 @@
  */
 import { AppleAPI as CoreAppleAPI } from './apple-api/portal';
 import type { AppleFetcher, AnisetteData, AppID, Certificate, Device, Team } from './apple-api/types';
+import { appleFetch } from './apple-transport';
 
 export type { AnisetteData, AppID, Certificate, Device, Team };
 
@@ -29,7 +30,7 @@ export class Fetch implements AppleFetcher {
   private readonly doFetch: DoFetch;
 
   constructor(_initLibcurl?: unknown, doFetch?: DoFetch) {
-    this.doFetch = doFetch ?? ((url, options) => globalThis.fetch(url, options).then((r) => r));
+    this.doFetch = doFetch ?? appleFetch;
   }
 
   fetch(url: string, options: DoFetchOptions = {}): Promise<Response> {

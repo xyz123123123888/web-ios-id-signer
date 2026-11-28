@@ -1,380 +1,206 @@
-import { connect } from "cloudflare:sockets";
-import { server as wisp } from "@mercuryworkshop/wisp-js/server";
+/**
+ * Apple API HTTPS reverse proxy on Cloudflare Workers.
+ *
+ * The static GitHub Pages build cannot call Apple directly: gsa.apple.com and
+ * developerservices2.apple.com do not send CORS headers. This Worker exposes a
+ * single `/apple-api?url=<absolute-url>` endpoint that forwards a request to a
+ * hostname on the Apple allowlist and adds the CORS headers the browser needs.
+ *
+ * The packaged Chrome extension does not need this relay (host_permissions
+ * bypass CORS); it is only used by the plain-web build and local development.
+ */
 
-const APPLE_HOSTNAME_WHITELIST = [
-  /^auth\.itunes\.apple\.com$/,
-  /^buy\.itunes\.apple\.com$/,
-  /^init\.itunes\.apple\.com$/,
-  /^p\d+-buy\.itunes\.apple\.com$/,
-  /^gsa\.apple\.com$/,
-  /^developerservices2\.apple\.com$/,
+const PROXY_PATH = '/apple-api';
+
+/**
+ * Apple hosts the signer talks to:
+ *  - gsa.apple.com: Grand Slam auth + anisette provisioning
+ *  - idmsa.apple.com: viewDeveloper session validation
+ *  - developerservices2.apple.com: QH65B2 plists + services/v1 JSON:API
+ *  - *.itunes.apple.com: init/buy endpoints the portal references
+ */
+const ALLOWED_HOSTS: RegExp[] = [
+  /^gsa\.apple\.com$/i,
+  /^idmsa\.apple\.com$/i,
+  /^developerservices2\.apple\.com$/i,
+  /^[a-z0-9-]+\.itunes\.apple\.com$/i,
 ];
 
-wisp.options.hostname_whitelist = APPLE_HOSTNAME_WHITELIST;
-wisp.options.port_whitelist = [443];
-wisp.options.allow_direct_ip = false;
-wisp.options.allow_private_ips = false;
-wisp.options.allow_loopback_ips = false;
-wisp.options.allow_udp_streams = false;
-wisp.options.allow_tcp_streams = true;
-wisp.options.wisp_version = 1;
+/** Hop-by-hop / browser-controlled headers that must not reach Apple. */
+const REQUEST_HEADER_BLOCKLIST = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+  'origin',
+  'referer',
+  'sec-fetch-dest',
+  'sec-fetch-mode',
+  'sec-fetch-site',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-real-ip',
+  'cf-connecting-ip',
+  'cf-ipcountry',
+  'cf-ray',
+  'cf-visitor',
+  'accept-encoding',
+]);
 
-class AsyncQueue<T> {
-  private queue: T[] = [];
-  private resolvers: Array<(value: T | null) => void> = [];
-  private closed = false;
+/** Response headers that describe Apple's origin, not the proxy's. */
+const RESPONSE_HEADER_BLOCKLIST = new Set([
+  'connection',
+  'keep-alive',
+  'transfer-encoding',
+  'content-length',
+  'content-encoding',
+  'set-cookie',
+  'access-control-allow-origin',
+  'access-control-allow-credentials',
+  'access-control-allow-methods',
+  'access-control-allow-headers',
+  'access-control-expose-headers',
+  'access-control-max-age',
+  'strict-transport-security',
+  'content-security-policy',
+  'content-security-policy-report-only',
+]);
 
-  put(value: T): void {
-    if (this.closed) {
-      return;
-    }
-    const resolver = this.resolvers.shift();
-    if (resolver) {
-      resolver(value);
-      return;
-    }
-    this.queue.push(value);
-  }
-
-  async get(): Promise<T | null> {
-    if (this.queue.length > 0) {
-      return this.queue.shift() ?? null;
-    }
-    if (this.closed) {
-      return null;
-    }
-    return await new Promise<T | null>((resolve) => {
-      this.resolvers.push(resolve);
-    });
-  }
-
-  close(): void {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    while (this.resolvers.length > 0) {
-      const resolver = this.resolvers.shift();
-      resolver?.(null);
-    }
-    this.queue.length = 0;
-  }
+function isAllowedHost(hostname: string): boolean {
+  return ALLOWED_HOSTS.some((pattern) => pattern.test(hostname));
 }
 
-class WorkerTCPSocket {
-  hostname: string;
-  port: number;
-
-  private socket: Socket | null = null;
-  private reader: ReadableStreamDefaultReader | null = null;
-  private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
-  private recvQueue = new AsyncQueue<Uint8Array>();
-
-  constructor(hostname: string, port: number) {
-    this.hostname = hostname;
-    this.port = port;
-  }
-
-  async connect(): Promise<void> {
-    this.socket = connect(
-      { hostname: this.hostname, port: this.port },
-      { secureTransport: "off", allowHalfOpen: false },
-    );
-
-    this.reader = this.socket.readable.getReader();
-    this.writer = this.socket.writable.getWriter();
-
-    void this.pumpReadable();
-  }
-
-  private async pumpReadable(): Promise<void> {
-    if (!this.reader) {
-      return;
-    }
-
-    try {
-      while (true) {
-        const { value, done } = await this.reader.read();
-        if (done) {
-          break;
-        }
-        if (value) {
-          this.recvQueue.put(value instanceof Uint8Array ? value : new Uint8Array(value));
-        }
-      }
-    } catch {
-      // Ignore socket read errors and surface as stream close.
-    } finally {
-      this.recvQueue.close();
-      await this.close();
-    }
-  }
-
-  async recv(): Promise<Uint8Array | null> {
-    return await this.recvQueue.get();
-  }
-
-  async send(data: Uint8Array | ArrayBuffer | ArrayBufferView): Promise<void> {
-    if (!this.writer) {
-      throw new Error("TCP socket writer is not ready");
-    }
-
-    let chunk: Uint8Array;
-    if (data instanceof Uint8Array) {
-      chunk = data;
-    } else if (data instanceof ArrayBuffer) {
-      chunk = new Uint8Array(data);
-    } else {
-      chunk = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    }
-
-    await this.writer.write(chunk);
-  }
-
-  async close(): Promise<void> {
-    this.recvQueue.close();
-
-    try {
-      await this.reader?.cancel();
-    } catch {
-      // Ignore close errors.
-    }
-
-    try {
-      await this.writer?.close();
-    } catch {
-      // Ignore close errors.
-    }
-
-    try {
-      await this.socket?.close();
-    } catch {
-      // Ignore close errors.
-    }
-
-    this.reader = null;
-    this.writer = null;
-    this.socket = null;
-  }
-
-  pause(): void {}
-
-  resume(): void {}
+function corsHeaders(request: Request): Headers {
+  const headers = new Headers();
+  // Echo the caller origin so `credentials: include` keeps working; a literal
+  // `*` would be rejected by the browser for credentialed requests.
+  const origin = request.headers.get('Origin');
+  headers.set('Access-Control-Allow-Origin', origin ?? '*');
+  if (origin) headers.set('Vary', 'Origin');
+  headers.set('Access-Control-Allow-Credentials', 'true');
+  headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  headers.set(
+    'Access-Control-Allow-Headers',
+    request.headers.get('Access-Control-Request-Headers') ??
+      'Content-Type, Accept, Accept-Language, User-Agent, X-Requested-With',
+  );
+  headers.set('Access-Control-Max-Age', '600');
+  return headers;
 }
 
-class WorkerWebSocketCompat {
-  readonly OPEN = 1;
-
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onclose: ((event: CloseEvent) => void) | null = null;
-
-  private readonly socket: WebSocket;
-
-  constructor(socket: WebSocket) {
-    this.socket = socket;
-
-    this.socket.addEventListener("open", (event) => {
-      this.onopen?.(event as Event);
-    });
-    this.socket.addEventListener("message", (event) => {
-      this.onmessage?.(event as MessageEvent);
-    });
-    this.socket.addEventListener("close", (event) => {
-      this.onclose?.(event as CloseEvent);
-    });
-  }
-
-  get readyState(): number {
-    return this.socket.readyState;
-  }
-
-  get bufferedAmount(): number {
-    // Workers WebSocket server side does not reliably expose bufferedAmount.
-    // Returning 0 keeps wisp-js from stalling in its backpressure loop.
-    return 0;
-  }
-
-  send(message: ArrayBuffer | ArrayBufferView | string): void {
-    this.socket.send(message);
-  }
-
-  close(code?: number, reason?: string): void {
-    this.socket.close(code, reason);
-  }
-}
-
-class UnsupportedUDPSocket {
-  hostname: string;
-  port: number;
-
-  constructor(hostname: string, port: number) {
-    this.hostname = hostname;
-    this.port = port;
-  }
-
-  async connect(): Promise<void> {
-    throw new Error("UDP streams are disabled in this Worker demo");
-  }
-
-  async recv(): Promise<null> {
-    return null;
-  }
-
-  async send(): Promise<void> {
-    throw new Error("UDP streams are disabled in this Worker demo");
-  }
-
-  async close(): Promise<void> {}
-
-  pause(): void {}
-
-  resume(): void {}
-}
-
-function stripTrailingSlashToken(token: string): string {
-  return token.replace(/\/+$/, "");
-}
-
-function timingSafeEqualString(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const aBytes = encoder.encode(a);
-  const bBytes = encoder.encode(b);
-
-  if (aBytes.length !== bBytes.length) {
-    return false;
-  }
-
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i += 1) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
-}
-
-let passwordHashCache: { source: string; hash: string } | null = null;
-
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function getExpectedToken(env: Env): Promise<string> {
-  const runtimeEnv = env as unknown as {
-    ACCESS_TOKEN_HASH?: unknown;
-    ACCESS_PASSWORD?: unknown;
-  };
-
-  const rawHash = runtimeEnv.ACCESS_TOKEN_HASH;
-  const hash = typeof rawHash === "string" ? rawHash.trim() : "";
-  if (hash) {
-    return hash;
-  }
-
-  const rawPassword = runtimeEnv.ACCESS_PASSWORD;
-  const password = typeof rawPassword === "string" ? rawPassword.trim() : "";
-  if (!password) {
-    return "";
-  }
-
-  if (!passwordHashCache || passwordHashCache.source !== password) {
-    passwordHashCache = {
-      source: password,
-      hash: await sha256Hex(password),
-    };
-  }
-
-  return passwordHashCache.hash;
-}
-
-function isWebSocketUpgrade(request: Request): boolean {
-  const upgrade = request.headers.get("Upgrade");
-  return upgrade !== null && upgrade.toLowerCase() === "websocket";
-}
-
-async function handleWispSession(serverSocket: WebSocket, path: string): Promise<void> {
-  const compatSocket = new WorkerWebSocketCompat(serverSocket);
-
-  const conn = new wisp.ServerConnection(compatSocket as unknown as WebSocket, path, {
-    TCPSocket: WorkerTCPSocket,
-    UDPSocket: UnsupportedUDPSocket,
-    ping_interval: 30,
-    wisp_version: 1,
+function json(status: number, body: unknown, request?: Request): Response {
+  const headers = new Headers({
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
   });
-
-  await conn.setup();
-  await conn.run();
+  if (request) {
+    corsHeaders(request).forEach((value, key) => headers.set(key, value));
+  }
+  return new Response(JSON.stringify(body), { status, headers });
 }
 
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-    },
+/**
+ * Keep Apple's cookie semantics but move the cookie onto the proxy origin:
+ * drop `Domain`, normalize `Path`, mark `SameSite=None; Secure` so the browser
+ * stores and replays it from a cross-site page.
+ */
+function rewriteSetCookie(cookie: string): string {
+  const [pair, ...attributes] = cookie.split(';').map((part) => part.trim()).filter(Boolean);
+  const kept = attributes.filter((attribute) => {
+    const lower = attribute.toLowerCase();
+    return !lower.startsWith('domain=') && !lower.startsWith('samesite=');
+  });
+  if (!kept.some((attribute) => attribute.toLowerCase().startsWith('path='))) kept.push('Path=/');
+  if (!kept.some((attribute) => attribute.toLowerCase() === 'secure')) kept.push('Secure');
+  kept.push('SameSite=None');
+  return [pair, ...kept].join('; ');
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function handleProxy(request: Request, url: URL): Promise<Response> {
+  const rawTarget = url.searchParams.get('url');
+  if (!rawTarget) {
+    return json(400, { ok: false, error: 'Missing "url" query parameter' }, request);
+  }
+
+  let target: URL;
+  try {
+    target = new URL(rawTarget);
+  } catch {
+    return json(400, { ok: false, error: 'Malformed "url" query parameter' }, request);
+  }
+  if (target.protocol !== 'https:' || !isAllowedHost(target.hostname)) {
+    return json(403, { ok: false, error: `Host not allowed: ${target.hostname}` }, request);
+  }
+
+  const method = request.method.toUpperCase();
+  const headers = new Headers();
+  request.headers.forEach((value, key) => {
+    if (!REQUEST_HEADER_BLOCKLIST.has(key.toLowerCase())) headers.set(key, value);
+  });
+  // Ask for an identity body: the Worker streams it through and strips
+  // content-length/content-encoding, which only works for an uncompressed body.
+  headers.set('Accept-Encoding', 'identity');
+
+  const init: RequestInit = { method, headers, redirect: 'manual' };
+  if (method !== 'GET' && method !== 'HEAD' && request.body) init.body = request.body;
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(target.toString(), init);
+  } catch (error) {
+    return json(502, { ok: false, error: `Upstream request failed: ${errorMessage(error)}` }, request);
+  }
+
+  const responseHeaders = new Headers();
+  upstream.headers.forEach((value, key) => {
+    if (!RESPONSE_HEADER_BLOCKLIST.has(key.toLowerCase())) responseHeaders.set(key, value);
+  });
+  for (const cookie of upstream.headers.getSetCookie()) {
+    responseHeaders.append('Set-Cookie', rewriteSetCookie(cookie));
+  }
+  corsHeaders(request).forEach((value, key) => responseHeaders.set(key, value));
+
+  const noBody = method === 'HEAD' || upstream.status === 204 || upstream.status === 304;
+  return new Response(noBody ? null : upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
   });
 }
 
 export default {
-  async fetch(request, env, ctx): Promise<Response> {
+  async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
 
-    if (url.pathname === "/" || url.pathname === "/healthz") {
+    if (url.pathname === '/' || url.pathname === '/healthz') {
       return json(200, {
         ok: true,
-        service: "webmuxd-wisp-demo",
+        service: 'apple-api-proxy',
+        allowedHosts: ['gsa.apple.com', 'idmsa.apple.com', 'developerservices2.apple.com', '*.itunes.apple.com'],
         now: new Date().toISOString(),
       });
     }
 
-    if (url.pathname.startsWith("/wisp")) {
-      if (!isWebSocketUpgrade(request)) {
-        return json(426, {
-          ok: false,
-          error: "WebSocket upgrade required for /wisp/",
-        });
+    if (url.pathname === PROXY_PATH) {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders(request) });
       }
-
-      if (!url.pathname.endsWith("/")) {
-        return json(404, {
-          ok: false,
-          error: "Only /wisp/ is supported in this demo",
-        });
-      }
-
-      const expectedToken = await getExpectedToken(env);
-      if (expectedToken) {
-        const token = stripTrailingSlashToken(url.searchParams.get("token") || "");
-        if (!timingSafeEqualString(token, expectedToken)) {
-          return json(401, { ok: false, error: "Invalid token" });
-        }
-      }
-
-      const pair = new WebSocketPair();
-      const client = pair[0];
-      const server = pair[1];
-      server.accept();
-
-      ctx.waitUntil(
-        handleWispSession(server, url.pathname).catch((error) => {
-          console.error("Wisp session failed", error);
-          try {
-            server.close(1011, "Internal Wisp Error");
-          } catch {
-            // Ignore close errors.
-          }
-        }),
-      );
-
-      return new Response(null, {
-        status: 101,
-        webSocket: client,
-      });
+      return await handleProxy(request, url);
     }
 
+    // Everything else is the static SPA (GitHub Pages parity / all-in-one
+    // deployments through the Worker).
     return await env.ASSETS.fetch(request);
   },
 } satisfies ExportedHandler<Env>;

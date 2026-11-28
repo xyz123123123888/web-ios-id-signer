@@ -237,7 +237,7 @@ export class GsaSrpClient {
 }
 
 /** Exposed for tests: group parameters and the low-level helpers. */
-export const srpInternals: Record<string, unknown> = {
+export const srpInternals = {
   N,
   g: G,
   N_BYTES,

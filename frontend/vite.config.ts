@@ -17,7 +17,8 @@ export default defineConfig({
       allow: [repoRootDir],
     },
     proxy: {
-      '/wisp': { target: 'ws://localhost:8787', ws: true },
+      // Plain-web builds relay Apple requests through the Worker in backend/.
+      '/apple-api': { target: 'http://localhost:8787', changeOrigin: true },
     },
   },
   resolve: {

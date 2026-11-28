@@ -39,6 +39,8 @@ jobs:
         run: cd frontend && bun run build
         env:
           PAGES_BASE: /${{ github.event.repository.name }}/
+          # Optional repo variable pointing at the deployed backend/ Worker.
+          VITE_APPLE_PROXY_BASE: ${{ vars.APPLE_PROXY_BASE }}
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

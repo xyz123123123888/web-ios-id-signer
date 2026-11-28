@@ -16,7 +16,7 @@ Open `http://localhost:5173`.
 | Path | Purpose |
 |---|---|
 | `frontend/` | React + Tailwind SPA (Vite) |
-| `backend/` | Cloudflare Workers relay |
+| `backend/` | Cloudflare Workers Apple API proxy (CORS relay) |
 | `dependencies/webmuxd/` | WebUSB usbmux/lockdown protocol library |
 | `wasm/openssl/` | OpenSSL WASM (TLS + pair record generation) |
 | `wasm/zsign-wasm/` | zsign WASM (IPA re-signing) |
@@ -45,10 +45,20 @@ docker run -p 3000:3000 sideload-web
 
 ## Cloudflare
 
+`backend/` is an Apple API reverse proxy (Worker). It only forwards to an
+allowlisted set of Apple hosts and adds the missing CORS headers, so the plain
+static build can log in and sign too.
+
 ```bash
 cd backend
-bun run deploy
+bun run deploy   # needs CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
 ```
+
+To enable Apple calls on GitHub Pages, add a repository **variable**
+`APPLE_PROXY_BASE` = the deployed Worker origin
+(`https://<worker>.<account>.workers.dev`); `deploy-pages.yml` bakes it into
+the build. Without it the static site shows an explicit "proxy not configured"
+error instead of an opaque CORS failure. See [backend/README.md](backend/README.md).
 
 ## Test
 
@@ -62,13 +72,15 @@ bun run test:frontend   # frontend vitest suite
 | Mode | Command | Apple API access | WebUSB install |
 |---|---|---|---|
 | Chrome extension (recommended) | `bun run build:extension` | yes — `host_permissions` bypass CORS | needs a Chrome tab with device permission |
-| Static site (GitHub Pages) | `bun run build:frontend` | **no** — Apple endpoints send no CORS headers | yes, but signing cannot complete |
+| Static site + Worker proxy | `bun run build:frontend` with `VITE_APPLE_PROXY_BASE` | yes — relayed by `backend/` | yes |
+| Static site, no proxy | `bun run build:frontend` | no — Apple endpoints send no CORS headers | yes, but signing cannot complete |
 
-The static build is useful for reviewing the UI. Because `gsa.apple.com` and
-`developerservices2.apple.com` do not serve CORS headers, the actual login /
-certificate / profile calls only work from the extension (or through the
-`backend/` relay in local dev). Free Apple IDs also cap provisioning profiles
-at 7 days — the UI tracks past signings and warns before a build stops launching.
+`backend/` is a stateless HTTPS reverse proxy: it forwards `/apple-api?url=...`
+to `gsa.apple.com`, `idmsa.apple.com`, `developerservices2.apple.com` and
+`*.itunes.apple.com`, adding CORS headers and rewriting cookies. In local dev
+Vite proxies `/apple-api` to the Worker automatically. Free Apple IDs cap
+provisioning profiles at 7 days — the UI tracks past signings and warns before
+a build stops launching.
 
 ## Real-device verification checklist
 
