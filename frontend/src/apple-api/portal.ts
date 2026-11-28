@@ -376,7 +376,7 @@ export class AppleAPI {
       ...additionalParams,
     };
     if (team) params['teamId'] = team.identifier;
-    return encodePlist(params);
+    return new TextDecoder().decode(encodePlist(params));
   }
 
   // ---------- response parsers ----------

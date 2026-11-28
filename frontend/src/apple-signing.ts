@@ -1,7 +1,6 @@
 import { strFromU8, unzipSync } from 'fflate';
-import type { AnisetteData, AppleAPI, AppID, Certificate, Device, Team } from 'altsign.js';
-import { initLibcurl } from './anisette-libcurl-init';
-import { requireLibcurl } from './wasm/libcurl';
+import type { AnisetteData, AppID, Certificate, Device, Team } from './apple-api/types';
+import type { AppleAPI } from './apple-api/portal';
 
 const SIGNING_IDENTITY_STORAGE_KEY = 'webmuxd:signing-identities';
 const PRIMARY_APP_INFO_PLIST_RE = /^Payload\/[^/]+\.app\/Info\.plist$/;
@@ -95,7 +94,7 @@ export interface AppleSigningWithContextRequest {
 interface AltsignModule {
   AppleAPI: new (fetch: unknown) => AppleAPI;
   Fetch: new (
-    initLibcurl: typeof import('./anisette-libcurl-init').initLibcurl,
+    initLibcurl: unknown,
     fetcher: (
       url: string,
       options: {
@@ -274,7 +273,7 @@ function patchHandleTwoFactor(api: AppleAPI, fetch: AltsignFetch): void {
  *  SRP complete response), we intercept the empty apptokens response, trigger 2FA,
  *  then throw a sentinel so the authenticate wrapper performs a full fresh SRP
  *  exchange (Apple invalidates the SRP session after 2FA at this stage). */
-const REAUTH_SENTINEL = '__SIDEIMPACTOR_NEEDS_FULL_REAUTH__';
+const REAUTH_SENTINEL = '__IOS_ID_SIGNER_NEEDS_FULL_REAUTH__';
 
 function patchAuthenticateRetry(api: AppleAPI, _apiFetch: AltsignFetch): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -463,12 +462,12 @@ function mapPhones(raw: Record<string, unknown>[]): TrustedPhoneNumber[] {
 }
 
 /**
- * Keep `altsign.js` and its transitive `zsign-wasm` bundle out of the initial
- * Vite module graph. They are only needed after the user starts login/signing.
+ * Keep the zsign bundle out of the initial Vite module graph; it is only
+ * needed once the user actually starts signing.
  */
 async function loadAltsignModule(): Promise<AltsignModule> {
   if (!altsignModulePromise) {
-    altsignModulePromise = import('altsign.js').then((moduleValue) => {
+    altsignModulePromise = import('./altsign-compat').then((moduleValue) => {
       return moduleValue as unknown as AltsignModule;
     });
   }
@@ -479,54 +478,42 @@ async function getAppleApi(log?: (msg: string) => void): Promise<{ api: AppleAPI
   const uiLog = log ?? (() => undefined);
   const { AppleAPI, Fetch } = await loadAltsignModule();
   if (!appleFetchInstance) {
-    const doFetch = async (url: string, options: {
-      method?: string;
-      headers?: HeadersInit;
-      body?: BodyInit | null;
-    }): Promise<Response> => {
-      const libcurl = requireLibcurl();
-      const libcurlOpts = {
-        method: options.method,
-        headers: options.headers,
-        body: options.body,
-        redirect: 'manual',
-        insecure: true,
-        verbose: 4,
-        _libcurl_http_version: 1.1,
-      } as never;
-      let response = await libcurl.fetch(url, libcurlOpts) as Response;
-      // Auto-retry on Apple GSA 503 (transient rate-limit / overload).
-      // Use exponential backoff: 5s, 10s, 20s, 40s — up to ~75s total.
-      if (url.includes('gsa.apple.com') && response.status === 503) {
-        const delays = [5000, 10000, 20000, 40000];
-        for (let attempt = 0; attempt < delays.length; attempt++) {
-          const waitSec = delays[attempt] / 1000;
-          const msg = `login: Apple server busy (503) — retrying in ${waitSec}s (${attempt + 1}/${delays.length})...`;
-          console.warn(`[fetch] ${msg}`);
-          uiLog(msg);
-          await new Promise((r) => setTimeout(r, delays[attempt]));
-          response = await libcurl.fetch(url, libcurlOpts) as Response;
-          if (response.status !== 503) break;
-        }
-        if (response.status === 503) {
-          throw new Error('Apple authentication server is temporarily unavailable (503). Please wait a few minutes and try again.');
-        }
-      }
-      // Log raw response body for Apple auth endpoint calls (diagnosis aid).
-      if (url.includes('gsa.apple.com')) {
-        const origText = response.text.bind(response);
-        response.text = async () => {
-          const text = await origText();
-          console.log('[fetch] raw text from %s status=%d (%d chars): %s',
-            url.split('?')[0], response.status, text.length, text.slice(0, 300));
-          return text;
+      const doFetch = async (url: string, options: {
+        method?: string;
+        headers?: HeadersInit;
+        body?: BodyInit | null;
+      }): Promise<Response> => {
+        const requestInit: RequestInit = {
+          method: options.method ?? 'GET',
+          headers: options.headers,
+          body: options.body,
+          // Apple answers cross-origin against an extension origin with
+          // redirects we must follow manually to keep the cookies.
+          redirect: 'manual',
         };
-      }
-      return response;
-    };
-    const f = new Fetch(initLibcurl, doFetch);
-    appleFetchInstance = f as AltsignFetch;
-  }
+        let response = await globalThis.fetch(url, requestInit);
+        // Auto-retry on Apple GSA 503 (transient rate-limit / overload).
+        // Use exponential backoff: 5s, 10s, 20s, 40s — up to ~75s total.
+        if (url.includes('gsa.apple.com') && response.status === 503) {
+          const delays = [5000, 10000, 20000, 40000];
+          for (let attempt = 0; attempt < delays.length; attempt++) {
+            const waitSec = delays[attempt] / 1000;
+            const msg = `login: Apple server busy (503) — retrying in ${waitSec}s (${attempt + 1}/${delays.length})...`;
+            console.warn(`[fetch] ${msg}`);
+            uiLog(msg);
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+            response = await globalThis.fetch(url, requestInit);
+            if (response.status !== 503) break;
+          }
+          if (response.status === 503) {
+            throw new Error('Apple authentication server is temporarily unavailable (503). Please wait a few minutes and try again.');
+          }
+        }
+        return response;
+      };
+      const f = new Fetch(undefined, doFetch);
+      appleFetchInstance = f as AltsignFetch;
+    }
   // Always create a fresh AppleAPI per call — it holds no expensive state,
   // but reusing it across separate authenticate() calls causes -22421 because
   // the anisette OTP embedded in the previous call is already consumed.
@@ -551,14 +538,10 @@ export async function loginAppleDeveloperAccount(request: AppleDeveloperLoginReq
   // a cancelled-then-retried login on the same account.
   appleFetchInstance = null;
 
-  const verificationCallback = (submitCode: (code: string) => void) => {
+  const verificationCallback = (ctx: TwoFactorContext) => {
     if (!request.onTwoFactorRequired) {
       throw new Error('2FA required but no in-page handler provided');
     }
-    // The patched handleTwoFactor passes a TwoFactorContext; the raw altsign.js
-    // VerificationHandler signature still receives `submitCode` as first arg,
-    // but our patch replaces that with the full context object.
-    const ctx = submitCode as unknown as TwoFactorContext;
     request.onTwoFactorRequired(ctx);
   };
 

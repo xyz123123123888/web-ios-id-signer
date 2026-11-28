@@ -8,6 +8,9 @@ const frontendDir = dirname(fileURLToPath(import.meta.url));
 const repoRootDir = resolve(frontendDir, '..');
 
 export default defineConfig({
+  // GitHub Pages serves project sites from /<repo>/, so the workflow sets
+  // PAGES_BASE. The extension build keeps the default absolute root.
+  base: process.env['PAGES_BASE'] ?? '/',
   plugins: [react(), tailwindcss()],
   server: {
     fs: {

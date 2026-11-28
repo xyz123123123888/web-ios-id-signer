@@ -1,6 +1,5 @@
 import { Anisette, loadWasmModule } from '@lbr77/anisette-js';
-import { initLibcurl } from './anisette-libcurl-init';
-import { LibcurlHttpClient } from './anisette-libcurl-http';
+import { FetchHttpClient } from './anisette-http';
 
 export interface AnisetteData {
   machineID: string;
@@ -22,15 +21,17 @@ export async function initAnisette(): Promise<Anisette> {
     return anisetteInstance;
   }
 
-  await initLibcurl();
-  const httpClient = new LibcurlHttpClient();
+  const httpClient = new FetchHttpClient();
 
   const wasmModule = await loadWasmModule();
+  // BASE_URL keeps the .so paths correct when the app is served from a
+  // sub-path (GitHub Pages) instead of the origin root.
+  const soBase = `${import.meta.env.BASE_URL}anisette/`;
   const [storeservicescore, coreadi] = await Promise.all([
-    fetch('/anisette/libstoreservicescore.so')
+    fetch(`${soBase}libstoreservicescore.so`)
       .then((response) => response.arrayBuffer())
       .then((arr) => new Uint8Array(arr)),
-    fetch('/anisette/libCoreADI.so')
+    fetch(`${soBase}libCoreADI.so`)
       .then((response) => response.arrayBuffer())
       .then((arr) => new Uint8Array(arr)),
   ]);

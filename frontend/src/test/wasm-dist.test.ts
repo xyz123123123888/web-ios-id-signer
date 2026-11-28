@@ -43,22 +43,6 @@ describe('WASM dist artifacts', () => {
     expect(await symlinkResolves('wasm/openssl/binary/openssl_wasm_bg.wasm')).toBe(true);
   });
 
-  it('libcurl dist/bundled.mjs exists', async () => {
-    expect(await fileExists('wasm/libcurl-wasm/dist/bundled.mjs')).toBe(true);
-  });
-
-  it('libcurl dist/index.mjs exists', async () => {
-    expect(await fileExists('wasm/libcurl-wasm/dist/index.mjs')).toBe(true);
-  });
-
-  it('libcurl binary/libcurl_full.mjs resolves', async () => {
-    expect(await symlinkResolves('wasm/libcurl-wasm/binary/libcurl_full.mjs')).toBe(true);
-  });
-
-  it('libcurl binary/libcurl.mjs resolves', async () => {
-    expect(await symlinkResolves('wasm/libcurl-wasm/binary/libcurl.mjs')).toBe(true);
-  });
-
   it('zsign js/dist/index.mjs exists', async () => {
     expect(await fileExists('wasm/zsign-wasm/js/dist/index.mjs')).toBe(true);
   });
